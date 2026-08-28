@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
@@ -99,7 +100,6 @@ fun ScanScreen(viewModel: ScanViewModel) {
     }
 }
 
-@OptIn(androidx.camera.view.TransformExperimental::class)
 @Composable
 private fun CameraScanContent(viewModel: ScanViewModel) {
     val context = LocalContext.current
@@ -112,7 +112,7 @@ private fun CameraScanContent(viewModel: ScanViewModel) {
     val cameraController = remember {
         LifecycleCameraController(context).apply {
             cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-            setEnabledUseCases(CameraController.IMAGE_ANALYSIS or CameraController.PREVIEW)
+            setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
         }
     }
 
@@ -122,7 +122,7 @@ private fun CameraScanContent(viewModel: ScanViewModel) {
             analysisExecutor,
             MlKitAnalyzer(
                 listOf(textRecognizer),
-                CameraController.COORDINATE_SYSTEM_VIEW_REFERENCED,
+                ImageAnalysis.COORDINATE_SYSTEM_ORIGINAL,
                 analysisExecutor,
             ) { result ->
                 val visionText = result?.getValue(textRecognizer) ?: return@MlKitAnalyzer

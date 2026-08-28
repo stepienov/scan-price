@@ -12,8 +12,8 @@ object PriceParser {
     private val percentRegex = Regex("""\d+[.,]\d+\s*%""")
     private val barcodeRegex = Regex("""^\d{8,14}$""")
     private val yearRegex = Regex("""^(19|20)\d{2}$""")
-    private val plnRegex = Regex("""(?i)\b(zł|zl|pln|złoty|zloty)\b""")
-    private val eurMarkerRegex = Regex("""(?i)(?:€|eur|euro)\b|€""")
+    private val plnRegex = Regex("""(?i)(złoty|zloty|zł|\bpln\b|\bzl\b)""")
+    private val eurMarkerRegex = Regex("""(?i)(?:€|\beur\b|\beuro\b)""")
     private val amountRegex = Regex(
         """(?<![\d])(\d{1,4}(?:[ .]\d{3})*|\d{1,4})([.,]\d{1,2})?(?!\d)""",
     )
@@ -47,6 +47,8 @@ object PriceParser {
             .trim()
 
     private fun findPrice(lines: List<String>): PriceHit? {
+        if (lines.none { eurMarkerRegex.containsMatchIn(it) }) return null
+
         val currencyNearby = BooleanArray(lines.size) { index ->
             lines.indices.any { other ->
                 kotlin.math.abs(other - index) <= 1 && eurMarkerRegex.containsMatchIn(lines[other])
