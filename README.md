@@ -4,6 +4,15 @@ Aplikacja Android: otwierasz ją i od razu masz **tylny aparat**. Przykładasz g
 
 Krzyżyk zamyka dialog, aparat zostaje włączony i możesz skanować kolejną metkę.
 
+## Instalacja na telefonie
+
+1. Pobierz plik [SkanerCen.apk](dist/SkanerCen.apk).
+2. Na Androidzie zezwól na instalację z tej przeglądarki / z Plików (Ustawienia → Bezpieczeństwo → Instalowanie nieznanych aplikacji).
+3. Otwórz pobrany APK i zainstaluj.
+4. Przy pierwszym uruchomieniu pozwól na aparat.
+
+Potrzebny jest Android 8.0 lub nowszy oraz dostęp do internetu przy starcie (kurs NBP). OCR działa już na telefonie, bez Google Play.
+
 ## Jak to działa
 
 - **Kamera:** CameraX, zawsze tylna.
