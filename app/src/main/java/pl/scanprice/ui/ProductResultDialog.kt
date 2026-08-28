@@ -26,8 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import pl.scanprice.RateState
 import pl.scanprice.currency.MoneyFormatter
 import pl.scanprice.model.ScannedProduct
@@ -36,27 +34,19 @@ import pl.scanprice.ui.theme.Mint
 import pl.scanprice.ui.theme.Muted
 
 @Composable
-fun ProductResultDialog(
+fun ProductResultCard(
     product: ScannedProduct,
     rateState: RateState,
     onDismiss: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false,
-        ),
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 8.dp,
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 8.dp,
-        ) {
             Column(
                 modifier = Modifier
                     .padding(horizontal = 22.dp, vertical = 18.dp)
@@ -154,7 +144,6 @@ fun ProductResultDialog(
                 }
             }
         }
-    }
 }
 
 @Composable

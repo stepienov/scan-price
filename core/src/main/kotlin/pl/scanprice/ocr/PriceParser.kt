@@ -13,16 +13,21 @@ object PriceParser {
     private val barcodeRegex = Regex("""^\d{8,14}$""")
     private val yearRegex = Regex("""^(19|20)\d{2}$""")
     private val plnRegex = Regex("""(?i)(złoty|zloty|zł|\bpln\b|\bzl\b)""")
-    private val eurMarkerRegex = Regex("""(?i)(?:€|\beur\b|\beuro\b)""")
-    private val amountRegex = Regex(
-        """(?<![\d])(\d{1,4}(?:[ .]\d{3})*|\d{1,4})([.,]\d{1,2})?(?!\d)""",
+    private val eurMarkerRegex = Regex("""(?i)(?:€|eur|euro|euo|еur)""")
+    private val decimalPriceRegex = Regex(
+        """(?<![\d])(\d{1,3})([.,\s])(\d{2})(?!\d)""",
     )
+    private val integerRegex = Regex("""(?<![\d])(\d{1,4})(?!\d)""")
+    private val twoDigitLine = Regex("""^\d{2}$""")
+    private val oneToThreeDigitLine = Regex("""^\d{1,3}$""")
 
     fun parse(fullText: String): ScannedProduct? =
         parse(fullText.lines().map { it.trim() }.filter { it.isNotEmpty() })
 
     fun parse(lines: List<String>): ScannedProduct? {
-        val cleaned = lines.map { normalizeOcr(it) }.filter { it.isNotBlank() }
+        val cleaned = mergeSplitPrices(
+            lines.map { normalizeOcr(it) }.filter { it.isNotBlank() },
+        )
         if (cleaned.isEmpty()) return null
 
         val price = findPrice(cleaned) ?: return null
@@ -43,11 +48,32 @@ object PriceParser {
             .replace('\u00A0', ' ')
             .replace('Ο', '0')
             .replace('О', '0')
-            .replace(',', ',')
+            .replace('є', '€')
+            .replace('€', '€')
             .trim()
 
+    internal fun mergeSplitPrices(lines: List<String>): List<String> {
+        if (lines.isEmpty()) return lines
+        val merged = mutableListOf<String>()
+        var index = 0
+        while (index < lines.size) {
+            val current = lines[index]
+            val next = lines.getOrNull(index + 1)
+            if (next != null && oneToThreeDigitLine.matches(current) && twoDigitLine.matches(next)) {
+                merged += "$current,$next"
+                index += 2
+            } else {
+                merged += current
+                index += 1
+            }
+        }
+        return merged
+    }
+
     private fun findPrice(lines: List<String>): PriceHit? {
-        if (lines.none { eurMarkerRegex.containsMatchIn(it) }) return null
+        val hasEur = lines.any { eurMarkerRegex.containsMatchIn(it) }
+        val hasPln = lines.any { plnRegex.containsMatchIn(it) }
+        if (hasPln && !hasEur) return null
 
         val currencyNearby = BooleanArray(lines.size) { index ->
             lines.indices.any { other ->
@@ -56,37 +82,41 @@ object PriceParser {
         }
 
         val hits = lines.flatMapIndexed { index, line ->
-            extractAmounts(line).mapNotNull { candidate ->
-                score(candidate, line, index, currencyNearby[index])
+            extractAmounts(line, hasEur || currencyNearby[index]).mapNotNull { candidate ->
+                score(candidate, line, index, currencyNearby[index] || hasEur)
             }
         }
 
-        return hits.maxByOrNull { it.score }?.takeIf { it.score >= 8 }
+        return hits.maxByOrNull { it.score }?.takeIf { it.score >= 6 }
     }
 
-    private fun extractAmounts(line: String): List<AmountCandidate> {
-        return amountRegex.findAll(line).mapNotNull { match ->
-            val whole = match.groupValues[1].replace(" ", "").replace(".", "")
-            val fraction = match.groupValues[2]
-            val raw = match.value.trim()
-            if (whole.isEmpty()) return@mapNotNull null
-            if (barcodeRegex.matches(raw.replace("[.,\\s]".toRegex(), ""))) return@mapNotNull null
+    private fun extractAmounts(line: String, allowCentsHeuristic: Boolean): List<AmountCandidate> {
+        val decimalHits = decimalPriceRegex.findAll(line).map { match ->
+            val whole = match.groupValues[1]
+            val cents = match.groupValues[3]
+            AmountCandidate(
+                amount = BigDecimal("$whole.$cents").setScale(2, RoundingMode.HALF_UP),
+                raw = match.value.trim(),
+                hasDecimals = true,
+            )
+        }.toList()
 
-            val amount = runCatching {
-                if (fraction.isBlank()) {
-                    BigDecimal(whole)
-                } else {
-                    val decimals = fraction.drop(1)
-                    val scaled = BigDecimal(whole + decimals)
-                        .movePointLeft(decimals.length)
-                    scaled
-                }
-            }.getOrNull() ?: return@mapNotNull null
+        if (decimalHits.isNotEmpty()) return decimalHits
 
+        return integerRegex.findAll(line).mapNotNull { match ->
+            val raw = match.value
+            if (barcodeRegex.matches(raw) || yearRegex.matches(raw)) return@mapNotNull null
+            val whole = raw.toIntOrNull() ?: return@mapNotNull null
+            val asCents = allowCentsHeuristic && whole in 10..999 && line.length <= 8
+            val amount = if (asCents) {
+                BigDecimal(whole).movePointLeft(2)
+            } else {
+                BigDecimal(whole)
+            }
             AmountCandidate(
                 amount = amount.setScale(2, RoundingMode.HALF_UP),
                 raw = raw,
-                hasDecimals = fraction.isNotBlank(),
+                hasDecimals = asCents,
             )
         }.toList()
     }
@@ -98,21 +128,20 @@ object PriceParser {
         currencyNearby: Boolean,
     ): PriceHit? {
         val value = candidate.amount
-        if (value < BigDecimal("0.05") || value > BigDecimal("9999.99")) return null
+        if (value < BigDecimal("0.10") || value > BigDecimal("999.99")) return null
         if (percentRegex.containsMatchIn(line) && !eurMarkerRegex.containsMatchIn(line)) return null
-        if (quantityRegex.containsMatchIn(line) && !eurMarkerRegex.containsMatchIn(line)) return null
+        if (quantityRegex.containsMatchIn(line) && !candidate.hasDecimals) return null
         if (plnRegex.containsMatchIn(line)) return null
         if (yearRegex.matches(candidate.raw)) return null
 
         var points = 0
-        if (candidate.hasDecimals) points += 6
-        if (candidate.raw.contains(',') || candidate.raw.contains('.')) points += 2
+        if (candidate.hasDecimals) points += 8
+        if (candidate.raw.contains(',') || candidate.raw.contains('.') || candidate.raw.contains(' ')) points += 3
         if (currencyNearby || eurMarkerRegex.containsMatchIn(line)) points += 10
-        if (value in BigDecimal("0.20")..BigDecimal("200.00")) points += 3
-        if (value.scale() == 2 && value.remainder(BigDecimal.ONE) != BigDecimal.ZERO) points += 1
-        if (line.length <= 12 && candidate.hasDecimals) points += 2
-        if (!candidate.hasDecimals && !currencyNearby) points -= 6
-        if (value >= BigDecimal("1000") && !currencyNearby) points -= 4
+        if (value in BigDecimal("0.20")..BigDecimal("80.00")) points += 3
+        if (line.length <= 12) points += 2
+        if (!candidate.hasDecimals) points -= 8
+        if (value >= BigDecimal("200") && !currencyNearby) points -= 6
 
         return PriceHit(
             amount = value,

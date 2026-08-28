@@ -144,6 +144,35 @@ class PriceParserTest {
     }
 
     @Test
+    fun `reads decimal price even without euro symbol`() {
+        val result = PriceParser.parse("Mleko UHT\n1 l\n1,29")
+        assertNotNull(result)
+        assertEquals(BigDecimal("1.29"), result!!.priceEur)
+        assertEquals("Mleko UHT", result.name)
+    }
+
+    @Test
+    fun `merges split euro and cents from two ocr lines`() {
+        val result = PriceParser.parse("Chleb żytni\n1\n49")
+        assertNotNull(result)
+        assertEquals(BigDecimal("1.49"), result!!.priceEur)
+    }
+
+    @Test
+    fun `reads space-separated cents`() {
+        val result = PriceParser.parse("Jogurt\n1 99")
+        assertNotNull(result)
+        assertEquals(BigDecimal("1.99"), result!!.priceEur)
+    }
+
+    @Test
+    fun `interprets 3-digit integer with euro as euros and cents`() {
+        val result = PriceParser.parse("Kawa\n149\n€")
+        assertNotNull(result)
+        assertEquals(BigDecimal("1.49"), result!!.priceEur)
+    }
+
+    @Test
     fun `keeps original OCR snippet so 3 vs 8 can be verified`() {
         val result = PriceParser.parse("Ser żółty\n250 g\n3,49 €")
         assertNotNull(result)

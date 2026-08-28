@@ -1,18 +1,24 @@
 package pl.scanprice.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
+import android.util.Log
+import android.util.Size
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.mlkit.vision.MlKitAnalyzer
-import androidx.camera.view.CameraController
-import androidx.camera.view.LifecycleCameraController
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,7 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Size as CanvasSize
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -54,6 +60,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import pl.scanprice.RateState
@@ -63,6 +70,9 @@ import pl.scanprice.ui.theme.Gold
 import pl.scanprice.ui.theme.Mint
 import pl.scanprice.ui.theme.Muted
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "ScanPrice"
 
 @Composable
 fun ScanScreen(viewModel: ScanViewModel) {
@@ -100,6 +110,8 @@ fun ScanScreen(viewModel: ScanViewModel) {
     }
 }
 
+@SuppressLint("ClickableViewAccessibility")
+@OptIn(ExperimentalGetImage::class)
 @Composable
 private fun CameraScanContent(viewModel: ScanViewModel) {
     val context = LocalContext.current
@@ -109,38 +121,18 @@ private fun CameraScanContent(viewModel: ScanViewModel) {
     val textRecognizer = remember {
         TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
-    val cameraController = remember {
-        LifecycleCameraController(context).apply {
-            cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-            setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
-        }
-    }
+    val cameraProviderFuture = remember { ProcessCameraProvider.getInstance(context) }
 
     DisposableEffect(lifecycleOwner) {
-        cameraController.bindToLifecycle(lifecycleOwner)
-        cameraController.setImageAnalysisAnalyzer(
-            analysisExecutor,
-            MlKitAnalyzer(
-                listOf(textRecognizer),
-                ImageAnalysis.COORDINATE_SYSTEM_ORIGINAL,
-                analysisExecutor,
-            ) { result ->
-                val visionText = result?.getValue(textRecognizer) ?: return@MlKitAnalyzer
-                val lines = visionText.textBlocks
-                    .flatMap { block -> block.lines }
-                    .map { line -> line.text.trim() }
-                    .filter { it.isNotEmpty() }
-                if (lines.isNotEmpty()) {
-                    viewModel.onOcrLines(lines)
-                }
-            },
-        )
         onDispose {
-            cameraController.unbind()
-            cameraController.clearImageAnalysisAnalyzer()
+            runCatching { cameraProviderFuture.get().unbindAll() }
             textRecognizer.close()
             analysisExecutor.shutdown()
         }
+    }
+
+    BackHandler(enabled = uiState.product != null) {
+        viewModel.dismissProduct()
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -154,7 +146,68 @@ private fun CameraScanContent(viewModel: ScanViewModel) {
                     )
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                    controller = cameraController
+                    cameraProviderFuture.addListener(
+                        {
+                            val cameraProvider = cameraProviderFuture.get()
+                            val preview = Preview.Builder().build().also { useCase ->
+                                useCase.surfaceProvider = this.surfaceProvider
+                            }
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .setTargetResolution(Size(1280, 720))
+                                .build()
+                            analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                                val mediaImage = imageProxy.image
+                                if (mediaImage == null) {
+                                    imageProxy.close()
+                                    return@setAnalyzer
+                                }
+                                val input = InputImage.fromMediaImage(
+                                    mediaImage,
+                                    imageProxy.imageInfo.rotationDegrees,
+                                )
+                                textRecognizer.process(input)
+                                    .addOnSuccessListener { visionText ->
+                                        val lines = visionText.text
+                                            .split('\n', '\r')
+                                            .map { it.trim() }
+                                            .filter { it.isNotEmpty() }
+                                        if (lines.isNotEmpty()) {
+                                            viewModel.onOcrLines(lines)
+                                        }
+                                    }
+                                    .addOnFailureListener { error ->
+                                        Log.w(TAG, "OCR failed", error)
+                                    }
+                                    .addOnCompleteListener {
+                                        imageProxy.close()
+                                    }
+                            }
+                            runCatching {
+                                cameraProvider.unbindAll()
+                                val camera = cameraProvider.bindToLifecycle(
+                                    lifecycleOwner,
+                                    CameraSelector.DEFAULT_BACK_CAMERA,
+                                    preview,
+                                    analysis,
+                                )
+                                post {
+                                    val center = meteringPointFactory.createPoint(
+                                        width / 2f,
+                                        height / 2f,
+                                    )
+                                    camera.cameraControl.startFocusAndMetering(
+                                        FocusMeteringAction.Builder(center)
+                                            .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                                            .build(),
+                                    )
+                                }
+                            }.onFailure { error ->
+                                Log.e(TAG, "Camera bind failed", error)
+                            }
+                        },
+                        ContextCompat.getMainExecutor(viewContext),
+                    )
                 }
             },
         )
@@ -171,25 +224,54 @@ private fun CameraScanContent(viewModel: ScanViewModel) {
             RateChip(uiState.rate, onRetry = viewModel::refreshRate)
         }
 
-        Text(
-            text = "Przyłóż tylny aparat do ceny w euro",
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(24.dp)
-                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            color = Color.White,
-            style = MaterialTheme.typography.bodyLarge,
-            textAlign = TextAlign.Center,
-        )
+                .padding(16.dp)
+                .background(Color.Black.copy(alpha = 0.62f), RoundedCornerShape(18.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = uiState.ocrStatus,
+                color = Gold,
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+            )
+            if (uiState.liveText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = uiState.liveText,
+                    color = Color.White.copy(alpha = 0.86f),
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                )
+            } else {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Przyłóż aparat blisko ceny, aż tutaj pojawi się tekst z etykiety.",
+                    color = Muted,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
 
         uiState.product?.let { product ->
-            ProductResultDialog(
-                product = product,
-                rateState = uiState.rate,
-                onDismiss = viewModel::dismissProduct,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                ProductResultCard(
+                    product = product,
+                    rateState = uiState.rate,
+                    onDismiss = viewModel::dismissProduct,
+                )
+            }
         }
     }
 }
@@ -235,14 +317,14 @@ private fun ScanOverlay() {
         drawRoundRect(
             color = Color.Transparent,
             topLeft = Offset(left, top),
-            size = Size(holeWidth, holeHeight),
+            size = CanvasSize(holeWidth, holeHeight),
             cornerRadius = CornerRadius(48f, 48f),
             blendMode = BlendMode.Clear,
         )
         drawRoundRect(
             color = Gold.copy(alpha = 0.92f),
             topLeft = Offset(left, top),
-            size = Size(holeWidth, holeHeight),
+            size = CanvasSize(holeWidth, holeHeight),
             cornerRadius = CornerRadius(48f, 48f),
             style = Stroke(width = 6f),
         )
